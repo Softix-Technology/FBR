@@ -908,6 +908,13 @@
         document.getElementById('buyerNTNCNIC').addEventListener('focus', handleBuyerNTNFocus);
         document.getElementById('buyerNTNCNIC').addEventListener('blur', handleBuyerNTNBlur);
 
+        // Prevent input blur from closing dropdown while scrolling or clicking an item (except search box)
+        document.getElementById('buyerNTNAutocomplete').addEventListener('mousedown', function(e) {
+            if (!e.target.closest('.buyer-dropdown-search')) {
+                e.preventDefault();
+            }
+        });
+
         document.addEventListener('click', function(e) {
             const autocompleteDiv = document.getElementById('buyerNTNAutocomplete');
             const ntnInput = document.getElementById('buyerNTNCNIC');
@@ -1067,6 +1074,11 @@
 
     function handleBuyerNTNBlur() {
         setTimeout(() => {
+            const autocompleteDiv = document.getElementById('buyerNTNAutocomplete');
+            const activeEl = document.activeElement;
+            if (autocompleteDiv && activeEl && autocompleteDiv.contains(activeEl)) {
+                return;
+            }
             hideBuyerAutocomplete();
         }, 200);
     }
@@ -1081,7 +1093,7 @@
                 return;
             }
 
-            const response = await fetch(`${API_BASE}/premiertax/api/buyers/search?ntn=${encodeURIComponent(searchTerm)}&limit=10`, {
+            const response = await fetch(`${API_BASE}/premiertax/api/buyers/search?ntn=${encodeURIComponent(searchTerm)}&limit=100`, {
                 method: 'GET',
                 headers: {
                     'Accept': 'application/json',
@@ -1117,7 +1129,7 @@
                 return;
             }
 
-            const response = await fetch(`${API_BASE}/premiertax/api/buyers?limit=10`, {
+            const response = await fetch(`${API_BASE}/premiertax/api/buyers?limit=100`, {
                 method: 'GET',
                 headers: {
                     'Accept': 'application/json',
@@ -1152,27 +1164,95 @@
             return;
         }
 
-        const title = document.createElement('div');
-        title.className = 'p-2 text-xs font-semibold text-gray-500 border-b bg-gray-50';
-        title.textContent = titleText;
-        autocompleteDiv.appendChild(title);
+        const stickyHeader = document.createElement('div');
+        stickyHeader.className = 'sticky top-0 z-10 bg-white border-b border-gray-200 p-2';
 
+        const title = document.createElement('div');
+        title.className = 'pb-1 text-xs font-semibold text-gray-500';
+        title.textContent = titleText;
+        stickyHeader.appendChild(title);
+
+        const searchInput = document.createElement('input');
+        searchInput.type = 'text';
+        searchInput.className = 'buyer-dropdown-search w-full px-2 py-1 text-xs border border-gray-300 rounded focus:outline-none focus:border-blue-500';
+        searchInput.placeholder = 'Search NTN, name, address, province...';
+        searchInput.autocomplete = 'off';
+        stickyHeader.appendChild(searchInput);
+
+        autocompleteDiv.appendChild(stickyHeader);
+
+        const emptyMsg = document.createElement('div');
+        emptyMsg.className = 'hidden p-3 text-xs text-gray-500 text-center';
+        emptyMsg.textContent = 'No matching buyers found';
+        autocompleteDiv.appendChild(emptyMsg);
+
+        const suggestionRows = [];
         buyers.forEach(buyer => {
             const div = document.createElement('div');
             div.className = 'p-2 hover:bg-gray-100 cursor-pointer text-sm border-b transition-colors duration-150';
-            div.dataset.ntn = buyer.buyerNTNCNIC || buyer.cinc_ntn;
-            div.dataset.name = buyer.buyerBusinessName || buyer.business_name || buyer.name;
-            div.dataset.address = buyer.buyerAddress || buyer.address || '';
-            div.dataset.province = buyer.buyerProvince || buyer.province || '';
-            div.dataset.regType = buyer.buyerRegistrationType || buyer.registration_type || 'Unregistered';
+            const ntnText = buyer.buyerNTNCNIC || buyer.cinc_ntn || buyer.ntn_cnic || '';
+            const nameText = buyer.buyerBusinessName || buyer.business_name || buyer.name || '';
+            const addressText = buyer.buyerAddress || buyer.address || '';
+            const rawProv = String(buyer.buyerProvince || buyer.province || '').trim();
+            const resolvedProvObj = (typeof provinces !== 'undefined' && Array.isArray(provinces) && rawProv)
+                ? provinces.find(p => String(p.stateProvinceCode) === rawProv || (p.stateProvinceDesc && p.stateProvinceDesc.trim().toUpperCase() === rawProv.toUpperCase()))
+                : null;
+            const provDescText = resolvedProvObj ? resolvedProvObj.stateProvinceDesc : String(getProvinceDescription(rawProv) || '');
+            const regText = buyer.buyerRegistrationType || buyer.registration_type || 'Unregistered';
+
+            div.dataset.ntn = ntnText;
+            div.dataset.name = nameText;
+            div.dataset.address = addressText;
+            div.dataset.province = rawProv;
+            div.dataset.regType = regText;
+            div.dataset.searchText = [ntnText, nameText, addressText, rawProv, provDescText, regText].join(' ').toLowerCase();
 
             div.innerHTML = `
-                <div class="font-medium text-gray-900">${buyer.buyerBusinessName || buyer.business_name || buyer.name}</div>
-                <div class="text-xs text-gray-500">NTN/CNIC: ${buyer.buyerNTNCNIC || buyer.cinc_ntn} | ${getProvinceDescription(buyer.buyerProvince || buyer.province)}</div>
+                <div class="font-medium text-gray-900">${nameText}</div>
+                <div class="text-xs text-gray-500">NTN/CNIC: ${ntnText} | ${getProvinceDescription(buyer.buyerProvince || buyer.province)}</div>
             `;
+            if (addressText) {
+                const addrEl = document.createElement('div');
+                addrEl.className = 'text-xs text-gray-500 mt-0.5 break-words';
+                addrEl.textContent = addressText;
+                div.appendChild(addrEl);
+            }
 
             div.addEventListener('click', selectBuyerSuggestion);
             autocompleteDiv.appendChild(div);
+            suggestionRows.push(div);
+        });
+
+        searchInput.addEventListener('click', function(e) {
+            e.stopPropagation();
+        });
+        searchInput.addEventListener('keydown', function(e) {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+            } else if (e.key === 'Escape') {
+                hideBuyerAutocomplete();
+            }
+        });
+        searchInput.addEventListener('input', function() {
+            const terms = this.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+            let visibleCount = 0;
+            suggestionRows.forEach(row => {
+                const haystack = row.dataset.searchText || '';
+                const matches = terms.length === 0 || terms.every(t => haystack.includes(t));
+                row.style.display = matches ? '' : 'none';
+                if (matches) visibleCount++;
+            });
+            emptyMsg.classList.toggle('hidden', visibleCount > 0);
+        });
+        searchInput.addEventListener('blur', function() {
+            setTimeout(() => {
+                const ntnInput = document.getElementById('buyerNTNCNIC');
+                const activeEl = document.activeElement;
+                if (activeEl && (activeEl === ntnInput || autocompleteDiv.contains(activeEl))) {
+                    return;
+                }
+                hideBuyerAutocomplete();
+            }, 200);
         });
 
         autocompleteDiv.classList.remove('hidden');
@@ -1180,17 +1260,48 @@
 
     function selectBuyerSuggestion(e) {
         const div = e.currentTarget;
-        document.getElementById('buyerNTNCNIC').value = div.dataset.ntn;
-        document.getElementById('buyerBusinessName').value = div.dataset.name;
-        document.getElementById('buyerAddress').value = div.dataset.address;
+        document.getElementById('buyerNTNCNIC').value = div.dataset.ntn || '';
+        document.getElementById('buyerBusinessName').value = div.dataset.name || '';
+        document.getElementById('buyerAddress').value = div.dataset.address || '';
 
         const provinceSelect = document.getElementById('buyerProvince');
-        $(provinceSelect).val(div.dataset.province).trigger('change');
+        let provValToSet = String(div.dataset.province || '').trim();
+        if (provValToSet && isNaN(Number(provValToSet)) && typeof provinces !== 'undefined' && Array.isArray(provinces)) {
+            const foundProv = provinces.find(p => p.stateProvinceDesc && p.stateProvinceDesc.trim().toUpperCase() === provValToSet.toUpperCase());
+            if (foundProv && foundProv.stateProvinceCode !== undefined && foundProv.stateProvinceCode !== null) {
+                provValToSet = String(foundProv.stateProvinceCode).trim();
+            }
+        }
+        if (provValToSet && provinceSelect) {
+            const provUpper = provValToSet.toUpperCase();
+            const provNum = Number(provValToSet);
+            const matchedProvOpt = Array.from(provinceSelect.options).find(opt => {
+                const optVal = String(opt.value || '').trim();
+                const optText = (opt.textContent || '').trim().toUpperCase();
+                if (!optVal) return false;
+                return optVal === provValToSet ||
+                       optText === provUpper ||
+                       (!isNaN(provNum) && !isNaN(Number(optVal)) && Number(optVal) === provNum);
+            });
+            if (matchedProvOpt) {
+                provValToSet = String(matchedProvOpt.value);
+            }
+        }
+        if (provinceSelect && provValToSet) {
+            $(provinceSelect).val(provValToSet).trigger('change');
+        }
 
         const regTypeSelect = document.getElementById('buyerRegistrationType');
-        $(regTypeSelect).val(div.dataset.regType).trigger('change');
+        const rawReg = (div.dataset.regType || '').trim();
+        const regLower = rawReg.toLowerCase();
+        const regVal = regLower === 'registered' ? 'Registered' : (regLower === 'unregistered' ? 'Unregistered' : rawReg);
+        if (regTypeSelect) {
+            $(regTypeSelect).val(regVal).trigger('change');
+        }
 
         hideBuyerAutocomplete();
+        handleRegistrationTypeChange();
+        validateBuyerRequirements();
     }
 
     function hideBuyerAutocomplete() {

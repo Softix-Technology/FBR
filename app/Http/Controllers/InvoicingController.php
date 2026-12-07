@@ -1531,7 +1531,7 @@ $result = $this->getFbrApiService()->postInvoiceData($user->fbr_access_token, $i
     {
         $user = Auth::user();
         $search = $request->query('search', '');
-        $limit = min((int) $request->query('limit', 10), 50);
+        $limit = max(1, min((int) $request->query('limit', 10), 100));
 
         try {
 $query = \App\Models\Buyer::query();
@@ -1570,7 +1570,7 @@ $query = \App\Models\Buyer::query();
     {
         $user = Auth::user();
         $ntnSearch = $request->query('ntn', '');
-        $limit = min((int) $request->query('limit', 10), 20);
+        $limit = max(1, min((int) $request->query('limit', 10), 100));
 
         if (strlen($ntnSearch) < 2) {
             return response()->json([

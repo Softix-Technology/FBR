@@ -1343,6 +1343,13 @@ if (isModal) {
             document.getElementById('buyerNTNCNIC').addEventListener('focus', handleBuyerNTNFocus);
             document.getElementById('buyerNTNCNIC').addEventListener('blur', handleBuyerNTNBlur);
 
+            // Prevent input blur from closing dropdown while scrolling or clicking an item (except search box)
+            document.getElementById('buyerNTNAutocomplete').addEventListener('mousedown', function(e) {
+                if (!e.target.closest('.buyer-dropdown-search')) {
+                    e.preventDefault();
+                }
+            });
+
             // Click outside to close autocomplete
             document.addEventListener('click', function(e) {
                 const autocompleteDiv = document.getElementById('buyerNTNAutocomplete');
@@ -1516,9 +1523,14 @@ if (isModal) {
             }
         }
 
-        // Handle buyer NTN/CNIC blur with delay to allow clicks
+        // Handle buyer NTN/CNIC blur with delay to allow clicks and dropdown search focus
         function handleBuyerNTNBlur(e) {
             setTimeout(() => {
+                const autocompleteDiv = document.getElementById('buyerNTNAutocomplete');
+                const activeEl = document.activeElement;
+                if (autocompleteDiv && activeEl && autocompleteDiv.contains(activeEl)) {
+                    return;
+                }
                 hideBuyerAutocomplete();
             }, 200);
         }
@@ -1535,7 +1547,7 @@ if (isModal) {
                     return;
                 }
 
-                const response = await fetch(`${API_BASE}/premiertax/api/buyers/search?ntn=${encodeURIComponent(searchTerm)}&limit=10`, {
+                const response = await fetch(`${API_BASE}/premiertax/api/buyers/search?ntn=${encodeURIComponent(searchTerm)}&limit=100`, {
                     method: 'GET',
                     headers: {
                         'Accept': 'application/json',
@@ -1582,7 +1594,7 @@ const result = JSON.parse(cleanText);
                     return;
                 }
 
-                const response = await fetch(`${API_BASE}/premiertax/api/buyers?limit=10`, {
+                const response = await fetch(`${API_BASE}/premiertax/api/buyers?limit=100`, {
                     method: 'GET',
                     headers: {
                         'Accept': 'application/json',
@@ -1626,11 +1638,16 @@ const result = JSON.parse(cleanText);
                 return;
             }
 
-            let html = '';
-
-            if (headerText) {
-                html += `<div class="px-3 py-1 text-xs font-medium text-gray-500 bg-gray-50 border-b">${headerText}</div>`;
-            }
+            let html = `
+                <div class="sticky top-0 z-10 bg-white border-b border-gray-200 p-2">
+                    ${headerText ? `<div class="pb-1 text-xs font-medium text-gray-500">${headerText}</div>` : ''}
+                    <input type="text"
+                           class="buyer-dropdown-search w-full px-2 py-1 text-xs border border-gray-300 rounded focus:outline-none focus:border-blue-500"
+                           placeholder="Search NTN, name, address, province..."
+                           autocomplete="off">
+                </div>
+                <div class="buyer-search-empty hidden px-3 py-3 text-xs text-gray-500 text-center">No matching buyers found</div>
+            `;
 
             buyers.forEach(buyer => {
                 const escapedNTN = escapeHtmlStr(buyer.ntn_cnic || '');
@@ -1639,6 +1656,19 @@ const result = JSON.parse(cleanText);
                 const escapedReg = escapeHtmlStr(buyer.registration_type || '');
                 const escapedProvince = escapeHtmlStr(buyer.province || '');
                 const escapedMobile = escapeHtmlStr(buyer.mobile_number || '');
+                const rawProv = String(buyer.province || '').trim();
+                const resolvedProvObj = (typeof provinces !== 'undefined' && Array.isArray(provinces) && rawProv)
+                    ? provinces.find(p => String(p.stateProvinceCode) === rawProv || (p.stateProvinceDesc && p.stateProvinceDesc.trim().toUpperCase() === rawProv.toUpperCase()))
+                    : null;
+                const provDescText = resolvedProvObj ? resolvedProvObj.stateProvinceDesc : String(getProvinceDescription(buyer.province) || '');
+                const escapedSearchText = escapeHtmlStr([
+                    buyer.ntn_cnic || '',
+                    buyer.business_name || '',
+                    buyer.address || '',
+                    rawProv,
+                    provDescText,
+                    buyer.registration_type || ''
+                ].join(' ').toLowerCase());
 
                 html += `
                     <div class="buyer-suggestion flex items-center justify-between px-3 py-2 hover:bg-blue-50 border-b border-gray-100 last:border-b-0 transition"
@@ -1648,13 +1678,15 @@ const result = JSON.parse(cleanText);
                          data-address="${escapedAddress}"
                          data-registration-type="${escapedReg}"
                          data-province="${escapedProvince}"
-                         data-mobile-number="${escapedMobile}">
+                         data-mobile-number="${escapedMobile}"
+                         data-search-text="${escapedSearchText}">
                         <div class="flex-1 pr-2 min-w-0 cursor-pointer buyer-select-area">
                             <div class="flex justify-between items-start">
                                 <div>
                                     <div class="font-medium text-sm text-gray-900">${escapedNTN}</div>
                                     <div class="text-sm text-gray-600 truncate">${escapedName}</div>
                                     <div class="text-xs text-gray-500">${escapedReg}</div>
+                                    ${escapedAddress ? `<div class="text-xs text-gray-500 mt-0.5 break-words" title="${escapedAddress}">${escapedAddress}</div>` : ''}
                                 </div>
                                 <div class="text-xs text-gray-500 ml-2 whitespace-nowrap">
                                     ${getProvinceDescription(buyer.province)}
@@ -1688,6 +1720,46 @@ const result = JSON.parse(cleanText);
 
             autocompleteDiv.innerHTML = html;
             autocompleteDiv.classList.remove('hidden');
+
+            // Attach dropdown search filter listener
+            const dropdownSearchInput = autocompleteDiv.querySelector('.buyer-dropdown-search');
+            const emptyFilterMsg = autocompleteDiv.querySelector('.buyer-search-empty');
+            const suggestionRows = autocompleteDiv.querySelectorAll('.buyer-suggestion');
+            if (dropdownSearchInput) {
+                dropdownSearchInput.addEventListener('click', function(e) {
+                    e.stopPropagation();
+                });
+                dropdownSearchInput.addEventListener('keydown', function(e) {
+                    if (e.key === 'Enter') {
+                        e.preventDefault();
+                    } else if (e.key === 'Escape') {
+                        hideBuyerAutocomplete();
+                    }
+                });
+                dropdownSearchInput.addEventListener('input', function() {
+                    const terms = this.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+                    let visibleCount = 0;
+                    suggestionRows.forEach(row => {
+                        const haystack = row.dataset.searchText || '';
+                        const matches = terms.length === 0 || terms.every(t => haystack.includes(t));
+                        row.style.display = matches ? '' : 'none';
+                        if (matches) visibleCount++;
+                    });
+                    if (emptyFilterMsg) {
+                        emptyFilterMsg.classList.toggle('hidden', visibleCount > 0);
+                    }
+                });
+                dropdownSearchInput.addEventListener('blur', function() {
+                    setTimeout(() => {
+                        const ntnInput = document.getElementById('buyerNTNCNIC');
+                        const activeEl = document.activeElement;
+                        if (activeEl && (activeEl === ntnInput || autocompleteDiv.contains(activeEl))) {
+                            return;
+                        }
+                        hideBuyerAutocomplete();
+                    }, 200);
+                });
+            }
 
             // Add click listeners to select area
             autocompleteDiv.querySelectorAll('.buyer-select-area').forEach(area => {
@@ -1896,12 +1968,12 @@ const result = JSON.parse(cleanText);
 
         // Select a buyer from suggestions
         function selectBuyer(suggestionElement) {
-            const buyerId = suggestionElement.dataset.buyerId;
-            const ntnCnic = suggestionElement.dataset.ntnCnic;
-            const businessName = suggestionElement.dataset.businessName;
-            const address = suggestionElement.dataset.address;
-            const registrationType = suggestionElement.dataset.registrationType;
-            const province = suggestionElement.dataset.province;
+            if (!suggestionElement) return;
+            const ntnCnic = suggestionElement.dataset.ntnCnic || '';
+            const businessName = suggestionElement.dataset.businessName || '';
+            const address = suggestionElement.dataset.address || '';
+            const registrationType = (suggestionElement.dataset.registrationType || '').trim();
+            const province = (suggestionElement.dataset.province || '').trim();
 
             // Fill in the buyer fields
             document.getElementById('buyerNTNCNIC').value = ntnCnic;
@@ -1912,19 +1984,41 @@ const result = JSON.parse(cleanText);
                 buyerMobileField.value = suggestionElement.dataset.mobileNumber || '';
             }
 
-            // Set registration type
+            // Set registration type (case-insensitive match against select options)
             const registrationTypeSelect = document.getElementById('buyerRegistrationType');
-            registrationTypeSelect.value = registrationType;
+            const matchedRegOpt = Array.from(registrationTypeSelect.options).find(
+                opt => opt.value.toLowerCase() === registrationType.toLowerCase()
+            );
+            registrationTypeSelect.value = matchedRegOpt ? matchedRegOpt.value : registrationType;
             $(registrationTypeSelect).trigger('change');
 
             // Set province using Select2 (support code or description)
             const provinceSelect = document.getElementById('buyerProvince');
-            let provValToSet = province;
-            if (isNaN(parseInt(provValToSet)) && typeof provinces !== 'undefined' && Array.isArray(provinces)) {
-                const foundProv = provinces.find(p => p.stateProvinceDesc && p.stateProvinceDesc.toUpperCase() === String(provValToSet).toUpperCase());
-                if (foundProv) provValToSet = foundProv.stateProvinceCode;
+            let provValToSet = String(province || '').trim();
+            if (provValToSet && isNaN(Number(provValToSet)) && typeof provinces !== 'undefined' && Array.isArray(provinces)) {
+                const foundProv = provinces.find(p => p.stateProvinceDesc && p.stateProvinceDesc.trim().toUpperCase() === provValToSet.toUpperCase());
+                if (foundProv && foundProv.stateProvinceCode !== undefined && foundProv.stateProvinceCode !== null) {
+                    provValToSet = String(foundProv.stateProvinceCode).trim();
+                }
             }
-            $(provinceSelect).val(provValToSet).trigger('change');
+            if (provValToSet && provinceSelect) {
+                const provUpper = provValToSet.toUpperCase();
+                const provNum = Number(provValToSet);
+                const matchedProvOpt = Array.from(provinceSelect.options).find(opt => {
+                    const optVal = String(opt.value || '').trim();
+                    const optText = (opt.textContent || '').trim().toUpperCase();
+                    if (!optVal) return false;
+                    return optVal === provValToSet ||
+                           optText === provUpper ||
+                           (!isNaN(provNum) && !isNaN(Number(optVal)) && Number(optVal) === provNum);
+                });
+                if (matchedProvOpt) {
+                    provValToSet = String(matchedProvOpt.value);
+                }
+            }
+            if (provinceSelect) {
+                $(provinceSelect).val(provValToSet).trigger('change');
+            }
 
             // Hide autocomplete
             hideBuyerAutocomplete();
@@ -1934,8 +2028,6 @@ const result = JSON.parse(cleanText);
 
             // Validate buyer requirements
             validateBuyerRequirements();
-
-           
         }
 
         // Show no buyers found message
